@@ -180,6 +180,12 @@ as the bearer token and every tool acts as that key's account:
 | `print_history {limit?}` | `user-service/my/tasks` |
 | `cloud_request {method, path, query?, body?}` | any cloud endpoint, signed when the catalog says so |
 
+`cloud_request` cloud failures remain MCP tool errors (`isError: true`). Their
+text contains a JSON `{error, code?, detail?}` envelope, like REST: `detail`
+preserves a valid JSON upstream error body, including validation fields and
+request IDs. It is response data, not a request/header dump; treat it as private
+account data. A generic upstream response still cannot identify a rejected field.
+
 ```json
 { "mcpServers": { "bambu": { "type": "http", "url": "https://bambuapi.raygen.dev/mcp",
                              "headers": { "Authorization": "Bearer bk_…" } } } }

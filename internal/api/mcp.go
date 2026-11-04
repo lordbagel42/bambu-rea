@@ -309,6 +309,18 @@ func (s *Server) addMCPTools(server *mcp.Server) {
 			var raw []byte
 			err = sess.cloud.Do(ctx, cloud.Request{Method: method, Path: path, Query: q, Body: in.Body, Signed: signed}, &raw)
 			if err != nil {
+				var ae *cloud.APIError
+				if errors.As(err, &ae) {
+					failure := apiError{Error: ae.Message, Code: ae.Code}
+					// Match REST's detail envelope without turning a failed call
+					// into successful tool output. Only include the response body.
+					if len(ae.Body) > 0 && json.Valid(ae.Body) {
+						failure.Detail = json.RawMessage(ae.Body)
+					}
+					return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{
+						&mcp.TextContent{Text: string(mustJSON(failure))},
+					}}, nil, nil
+				}
 				return nil, nil, err
 			}
 			return nil, structuredObject(raw), nil

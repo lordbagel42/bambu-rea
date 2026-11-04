@@ -55,6 +55,14 @@ func fakeCloud(t *testing.T) (*httptest.Server, *[]string) {
 	})
 	mux.HandleFunc("POST /v1/user-service/user/sendemail/code", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 	mux.HandleFunc("POST /v1/user-service/user/logout", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
+	mux.HandleFunc("POST /v1/user-service/test-error", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		if r.URL.Query().Get("format") == "text" {
+			_, _ = io.WriteString(w, "invalid request")
+			return
+		}
+		_, _ = io.WriteString(w, `{"code":400,"message":"Bad Request","detail":"field profileId is not set","x_request_id":"request-42"}`)
+	})
 	mux.HandleFunc("GET /v1/user-service/my/profile", func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Header.Get("Authorization")+" "+r.Header.Get("X-BBL-Device-ID"))
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -362,6 +370,34 @@ func TestMCPToolsRunAsTheKeyOwner(t *testing.T) {
 	}
 	if list, _ := cmds["commands"].([]any); len(list) == 0 {
 		t.Fatalf("list_commands returned no commands: %+v", cmds)
+	}
+
+	// Error summaries must not hide upstream validation details from MCP callers.
+	for _, format := range []string{"json", "text"} {
+		res, err = sess.CallTool(ctx, &mcp.CallToolParams{Name: "cloud_request", Arguments: map[string]any{
+			"method": "POST", "path": "user-service/test-error", "query": map[string]string{"format": format},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError || len(res.Content) == 0 {
+			t.Fatalf("cloud_request must return a tool error: %+v", res)
+		}
+		var failure struct {
+			Error  string         `json:"error"`
+			Code   int            `json:"code"`
+			Detail map[string]any `json:"detail"`
+		}
+		if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &failure); err != nil {
+			t.Fatalf("cloud_request error is not a JSON envelope: %v", err)
+		}
+		if format == "json" {
+			if failure.Error != "Bad Request" || failure.Code != 400 || failure.Detail["detail"] != "field profileId is not set" || failure.Detail["x_request_id"] != "request-42" {
+				t.Fatalf("upstream validation detail lost: %+v", failure)
+			}
+		} else if failure.Error != "invalid request" || failure.Detail != nil {
+			t.Fatalf("non-JSON errors must omit detail: %+v", failure)
+		}
 	}
 
 	// A Bambu token is not accepted on the MCP endpoint, nor is a missing key.
