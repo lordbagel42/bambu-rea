@@ -248,6 +248,7 @@ func (s *Server) printerRoutes() {
 	m.HandleFunc("GET /v1/printers/{sn}", s.handleState)
 	m.HandleFunc("GET /v1/printers/{sn}/events", s.handleEvents)
 	m.HandleFunc("GET /v1/printers/{sn}/operations", s.handlePrinterOperations)
+	m.HandleFunc("POST /v1/printers/{sn}/cloud-print", s.withSession(s.handleCloudPrint))
 	m.HandleFunc("GET /v1/printers/{sn}/security", s.handleSecurityStatus)
 	m.HandleFunc("POST /v1/printers/{sn}/security/exchange", s.handleSecurityExchange)
 	m.HandleFunc("DELETE /v1/printers/{sn}/security", s.handleSecurityDrop)
@@ -321,8 +322,8 @@ func (s *Server) handlePrinterOperations(w http.ResponseWriter, r *http.Request)
 }
 
 func addPrinterOpenAPI(paths map[string]any, security []any, sn, wait map[string]any) {
-	// Reuse the existing state, stream and secure-channel contracts verbatim.
-	for _, suffix := range []string{"/state", "/events", "/security", "/security/exchange"} {
+	// Reuse the existing state, stream, cloud-print and secure-channel contracts verbatim.
+	for _, suffix := range []string{"/state", "/events", "/cloud-print", "/security", "/security/exchange"} {
 		entry := map[string]any{}
 		for method, v := range paths["/v1/devices/{sn}"+suffix].(map[string]any) {
 			op := map[string]any{}

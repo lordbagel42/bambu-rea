@@ -53,6 +53,9 @@ func main() {
 		tunnelBin  = flag.String("tunnel-bin", os.Getenv("BAMBU_TUNNEL_BIN"), "bambu-tunnel executable for camera streaming (default: found on PATH)")
 		tunnelLib  = flag.String("tunnel-lib", os.Getenv("BAMBU_SOURCE_LIB"), "libBambuSource.so (Bambu Studio network plugin) loaded by bambu-tunnel")
 		tunnelLogs = flag.Bool("tunnel-logs", os.Getenv("BAMBU_TUNNEL_LOGS") == "1", "log the network plugin's own messages")
+		printBin   = flag.String("print-bin", os.Getenv("BAMBU_PRINT_BIN"), "bambu-print executable for Studio-signed cloud print (default: found on PATH)")
+		printLib   = flag.String("print-lib", os.Getenv("BAMBU_NETWORKING_LIB"), "libbambu_networking.so (Bambu Studio network plugin) loaded by bambu-print")
+		printLogs  = flag.Bool("print-logs", os.Getenv("BAMBU_PRINT_LOGS") == "1", "log bambu-print's diagnostics")
 	)
 	flag.Parse()
 	// Secrets are not flag defaults: -h and flag errors print defaults.
@@ -138,6 +141,9 @@ func main() {
 		TunnelHelper:  *tunnelBin,
 		TunnelLib:     *tunnelLib,
 		TunnelLogs:    *tunnelLogs,
+		PrintHelper:   *printBin,
+		PrintLib:      *printLib,
+		PrintLogs:     *printLogs,
 	})
 	hs := &http.Server{
 		Addr:              *addr,
