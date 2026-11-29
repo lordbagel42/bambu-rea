@@ -15,25 +15,35 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/lordbagel42/bambu-rea/internal/api"
 	"github.com/lordbagel42/bambu-rea/internal/store"
+	sdktelemetry "github.com/lordbagel42/bambu-rea/internal/telemetry"
 	"github.com/lordbagel42/bambu-rea/pkg/bambu/cloud"
+	"github.com/lordbagel42/bambu-rea/pkg/bambu/telemetry"
 )
 
 // version is stamped by the Docker build (-ldflags -X main.version=...).
 var version = "dev"
 
 func main() {
+	if err := run(); err != nil {
+		log.Print(err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	// Secrets can come from a file the deployment mounts read-only (as the
 	// homelab Nomad job does) instead of the process environment, which the
 	// scheduler's UI would show.
 	if f := os.Getenv("BAMBU_ENV_FILE"); f != "" {
 		if err := loadEnvFile(f); err != nil {
-			log.Fatal(err)
+			return err
 		}
 	}
 	var (
@@ -58,6 +68,31 @@ func main() {
 		printLogs  = flag.Bool("print-logs", os.Getenv("BAMBU_PRINT_LOGS") == "1", "log bambu-print's diagnostics")
 	)
 	flag.Parse()
+	dir := os.Getenv("BAMBU_TELEMETRY_DIR")
+	if dir == "" {
+		if *dbPath != "" {
+			dir = filepath.Join(filepath.Dir(*dbPath), "telemetry")
+		} else {
+			cache, err := os.UserCacheDir()
+			if err != nil {
+				return errors.New("set BAMBU_TELEMETRY_DIR to a writable private directory")
+			}
+			dir = filepath.Join(cache, "bambu-rea", "telemetry")
+		}
+	}
+	shutdownTelemetry, err := sdktelemetry.Setup(context.Background(), dir, version)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		telemetry.Event(context.Background(), "service.stopped")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if shutdownTelemetry(ctx) != nil {
+			log.Print("telemetry shutdown incomplete")
+		}
+	}()
+	telemetry.Event(context.Background(), "service.starting")
 	// Secrets are not flag defaults: -h and flag errors print defaults.
 	if *apiKey == "" {
 		*apiKey = os.Getenv("BAMBU_API_KEY")
@@ -68,30 +103,30 @@ func main() {
 
 	reg, ok := cloud.RegionByName(*region)
 	if !ok {
-		log.Fatalf("unknown region %q", *region)
+		return fmt.Errorf("unknown region %q", *region)
 	}
 	var appCert *cloud.AppCert
 	if *certFile != "" || *keyFile != "" {
 		if *certFile == "" || *keyFile == "" {
-			log.Fatal("-app-cert and -app-key must be given together")
+			return errors.New("-app-cert and -app-key must be given together")
 		}
 		certPEM, err := os.ReadFile(*certFile)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		keyPEM, err := os.ReadFile(*keyFile)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		var crlPEM []byte
 		if *crlFile != "" {
 			if crlPEM, err = os.ReadFile(*crlFile); err != nil {
-				log.Fatal(err)
+				return err
 			}
 		}
 		appCert, err = cloud.ParseAppCert(string(certPEM), string(keyPEM), string(crlPEM))
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		log.Printf("using supplied app certificate %s", appCert.CertID)
 	}
@@ -100,7 +135,7 @@ func main() {
 	if *lanCA != "" {
 		pemBytes, err := os.ReadFile(*lanCA)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		extraRoots = append(extraRoots, pemBytes)
 	}
@@ -110,7 +145,7 @@ func main() {
 		if *dataKey != "" {
 			k, err := hex.DecodeString(strings.TrimSpace(*dataKey))
 			if err != nil || len(k) != 32 {
-				log.Fatal("-data-key must be 64 hex characters (32 bytes)")
+				return errors.New("-data-key must be 64 hex characters (32 bytes)")
 			}
 			key = k
 		} else {
@@ -118,7 +153,7 @@ func main() {
 		}
 		var err error
 		if st, err = store.Open(*dbPath, key); err != nil {
-			log.Fatal(err)
+			return err
 		}
 		defer st.Close()
 	}
@@ -162,14 +197,16 @@ func main() {
 		srv.Close()
 	}()
 	log.Printf("bambu-api %s listening on %s (region %s, %d cloud endpoints, %d printer commands, accounts %s)", version, *addr, reg.Name, len(cloud.Endpoints), srv.CommandCount(), map[bool]string{true: "persisted in " + *dbPath, false: "not persisted"}[st != nil])
-	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+	telemetry.Event(context.Background(), "service.listening")
+	listenErr := hs.ListenAndServe()
 	// ListenAndServe returns as soon as Shutdown starts; wait for the camera
 	// helpers and MQTT sessions to be closed before exiting.
 	stop()
 	<-shutdownDone
+	if errors.Is(listenErr, http.ErrServerClosed) {
+		return nil
+	}
+	return listenErr
 }
 
 // loadEnvFile sets KEY=VALUE lines from a dotenv-style file into the process

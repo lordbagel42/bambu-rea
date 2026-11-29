@@ -18,6 +18,8 @@ import (
 	"github.com/lordbagel42/bambu-rea/internal/store"
 	"github.com/lordbagel42/bambu-rea/pkg/bambu/cloud"
 	"github.com/lordbagel42/bambu-rea/pkg/bambu/mqtt"
+	"github.com/lordbagel42/bambu-rea/pkg/bambu/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // mcpHandler serves the Model Context Protocol over streamable HTTP at /mcp.
@@ -34,12 +36,35 @@ func (s *Server) mcpHandler() http.Handler {
 		Instructions: "Tools act as the Bambu Lab account that owns the API key. Use list_printers to find serial numbers, printer_status for live state, and send_command / send_gcode only when the user explicitly asks to change something on a printer.",
 	})
 	s.addMCPTools(server)
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (result mcp.Result, err error) {
+			tool := "protocol"
+			if p, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
+				tool = "unknown"
+				switch p.Name {
+				case "whoami", "list_printers", "printer_status", "list_commands", "send_command", "send_gcode", "camera_snapshot", "print_history", "cloud_request":
+					tool = p.Name
+				}
+			}
+			ctx, finish := telemetry.Start(ctx, "mcp.request", attribute.String("bambu.mcp.tool", tool))
+			defer func() {
+				failure := err
+				if r, ok := result.(*mcp.CallToolResult); ok && r.IsError {
+					failure = errors.New("tool failed")
+				}
+				finish(failure)
+			}()
+			return next(ctx, method, req)
+		}
+	})
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true})
 	return auth.RequireBearerToken(s.verifyMCPKey, nil)(h)
 }
 
 // verifyMCPKey resolves an API key for the MCP transport.
-func (s *Server) verifyMCPKey(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+func (s *Server) verifyMCPKey(ctx context.Context, token string, _ *http.Request) (info *auth.TokenInfo, resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "auth.mcp")
+	defer func() { finish(resultErr) }()
 	if !store.IsKey(token) {
 		return nil, fmt.Errorf("%w: MCP requires an API key from /login, not a Bambu token", auth.ErrInvalidToken)
 	}

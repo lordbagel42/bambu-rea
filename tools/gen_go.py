@@ -195,6 +195,9 @@ def gen_models(models):
         tparams = rec.get("typeParams") or []
         tp = "[" + ", ".join(f"{t} any" for t in tparams) + "]" if tparams else ""
         out.append(f"// {gname} is {fq}.\ntype {gname}{tp} struct {{\n")
+        # This model's write$Self emits non-null strings/containers even when
+        # empty. Keep the correction scoped to the verified print model.
+        preserve_empty = fqn == "com.bambulab.bambulab.feature.design.presentation.print.model.CreatePrintRequestBody"
         used = set()
         for f in rec.get("fields", []):
             fname = go_ident(f["prop"])
@@ -211,7 +214,12 @@ def gen_models(models):
             if simple_ref not in tparams and tm.is_class(simple_ref, refs) and optional and not gt.startswith("*"):
                 gt = "*" + gt
             tag = f["json"]
-            if optional and not gt.startswith("*") and gt not in ("any",):
+            if preserve_empty and optional and (gt.startswith("[]") or gt.startswith("map[")):
+                tag += ",omitzero"  # nil is absent; allocated empty is present (Go 1.24+)
+            elif preserve_empty and optional and (name == "String" or gt == "BizType"):
+                gt = "*" + gt
+                tag += ",omitempty"
+            elif optional and not gt.startswith("*") and gt not in ("any",):
                 tag += ",omitempty"
             elif optional and gt.startswith("*"):
                 tag += ",omitempty"

@@ -19,10 +19,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/felixge/httpsnoop"
 	"github.com/lordbagel42/bambu-rea/internal/store"
 	"github.com/lordbagel42/bambu-rea/pkg/bambu/cloud"
 	"github.com/lordbagel42/bambu-rea/pkg/bambu/liveview"
 	"github.com/lordbagel42/bambu-rea/pkg/bambu/mqtt"
+	"github.com/lordbagel42/bambu-rea/pkg/bambu/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Config configures a Server.
@@ -151,6 +155,36 @@ func (s *Server) Close() {
 func (s *Server) CommandCount() int { return len(mqtt.Specs) }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ctx, finish := telemetry.Start(r.Context(), "http.server")
+	r = r.WithContext(ctx)
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		w.Header().Set("X-Trace-ID", sc.TraceID().String())
+	}
+	telemetry.Event(ctx, "http.started")
+	telemetry.Active(ctx, "bambu.http.active_requests", 1)
+	defer telemetry.Active(ctx, "bambu.http.active_requests", -1)
+	var callErr error
+	returned := false
+	defer func() {
+		if !returned {
+			callErr = errors.New("handler panic")
+		}
+		finish(callErr)
+	}()
+	stats := httpsnoop.CaptureMetricsFn(w, func(w http.ResponseWriter) { s.serveHTTP(w, r) })
+	returned = true
+	pattern := r.Pattern
+	if pattern == "" {
+		pattern = "unmatched"
+	}
+	trace.SpanFromContext(ctx).SetName("http.server " + pattern)
+	telemetry.Event(ctx, "http.completed", attribute.String("http.route", pattern), attribute.Int("http.response.status_code", stats.Code), attribute.Int64("http.response.body.size", stats.Written))
+	if stats.Code >= 400 {
+		callErr = errors.New("http request failed")
+	}
+}
+
+func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.cors(w, r) {
 		return
 	}
@@ -181,7 +215,7 @@ func (s *Server) cors(w http.ResponseWriter, r *http.Request) bool {
 	h := w.Header()
 	h.Set("Access-Control-Allow-Origin", origin)
 	h.Add("Vary", "Origin")
-	h.Set("Access-Control-Expose-Headers", "Content-Type, Mcp-Session-Id")
+	h.Set("Access-Control-Expose-Headers", "Content-Type, Mcp-Session-Id, X-Trace-ID")
 	if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 		h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, X-Bambu-Token, X-Bambu-Signed, X-BBL-Client-Type, X-BBL-Client-Version, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID")
@@ -281,6 +315,15 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 
 // writeCallErr maps cloud/MQTT errors onto HTTP statuses.
 func writeCallErr(w http.ResponseWriter, err error) {
+	var delivery *commandDeliveryError
+	if errors.As(err, &delivery) {
+		status := http.StatusBadGateway
+		if telemetry.ErrorType(delivery.cause) == "timeout" || strings.Contains(delivery.cause.Error(), "no reply within") {
+			status = http.StatusGatewayTimeout
+		}
+		writeErr(w, status, delivery.Error())
+		return
+	}
 	var ua errUnauthorized
 	if errors.As(err, &ua) {
 		writeErr(w, http.StatusUnauthorized, ua.Error())
@@ -662,6 +705,21 @@ func (s *Server) sendCommand(w http.ResponseWriter, r *http.Request, c *mqtt.Cli
 	writeJSON(w, status, res)
 }
 
+// commandDeliveryError preserves transport failure provenance without returning
+// internal errors (which can contain broker addresses or credentials).
+type commandDeliveryError struct {
+	phase string
+	cause error
+}
+
+func (e *commandDeliveryError) Unwrap() error { return e.cause }
+func (e *commandDeliveryError) Error() string {
+	if e.phase == "retry" {
+		return "command retry failed; printer outcome is unknown; inspect status before any further command"
+	}
+	return "printer rejected authorization and authorization initialization failed; command was not retried"
+}
+
 // execCommand publishes a command, waits for the printer's reply and, on the
 // app's "verification failed" errnos, establishes the secure channel and
 // retries signed. The result carries the printer's verdict; err is transport.
@@ -673,11 +731,16 @@ func (s *Server) execCommand(ctx context.Context, c *mqtt.Client, sn string, cmd
 	}
 	secured := false
 	if mqtt.IsSecurityError(resp) {
+		telemetry.Event(ctx, "command.authorization_rejected", attribute.Int("bambu.mqtt.errno", resp.Errno), attribute.Int("bambu.mqtt.err_code", resp.ErrCode))
 		// Mirror pv9: refresh the app cert, run the exchange, retry signed.
 		if _, xerr := s.establishSecure(ctx, c, sn); xerr != nil {
-			s.log.Printf("secure exchange with %s failed: %v", sn, xerr)
+			telemetry.Event(ctx, "command.authorization_initialization_failed", attribute.String("error.type", telemetry.ErrorType(xerr)))
+			return nil, &commandDeliveryError{phase: "authorization_initialization", cause: xerr}
 		} else if retry, rerr := c.Send(ctx, sn, cmd); rerr == nil {
 			resp, secured = retry, true
+		} else {
+			telemetry.Event(ctx, "command.retry_outcome_unknown", attribute.String("error.type", telemetry.ErrorType(rerr)))
+			return nil, &commandDeliveryError{phase: "retry", cause: rerr}
 		}
 	}
 	return &commandResult{SequenceID: resp.SequenceID, Module: resp.Module, Command: resp.Command, Result: resp.Result, Reason: resp.Reason, Errno: resp.Errno, ErrCode: resp.ErrCode, Reply: resp.Body, Sent: sent, Secured: secured || c.Secure(sn) != nil}, nil
@@ -982,7 +1045,9 @@ func (s *Server) handleCloud(w http.ResponseWriter, r *http.Request, sess *princ
 			}
 			if json.Valid(data) {
 				var generic any
-				_ = json.Unmarshal(data, &generic)
+				dec := json.NewDecoder(strings.NewReader(string(data)))
+				dec.UseNumber()
+				_ = dec.Decode(&generic)
 				body = generic // re-encoded; lets the password rewrite hook run for login-type bodies
 			} else {
 				body = data

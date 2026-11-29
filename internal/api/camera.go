@@ -16,6 +16,9 @@ import (
 	"github.com/lordbagel42/bambu-rea/pkg/bambu/liveview"
 	"github.com/lordbagel42/bambu-rea/pkg/bambu/liveview/tunnel"
 	"github.com/lordbagel42/bambu-rea/pkg/bambu/mqtt"
+	"github.com/lordbagel42/bambu-rea/pkg/bambu/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Camera streaming runs Bambu Studio's network plugin in a bambu-tunnel child
@@ -51,6 +54,7 @@ type cameraFeed struct {
 	ready  chan struct{} // closed once open finished (header or err set)
 	gone   chan struct{} // closed once the tunnel process is reaped
 	cancel context.CancelFunc
+	trace  trace.SpanContext // published before ready closes
 	err    error
 	sess   *tunnel.Session
 	hdr    tunnel.Header
@@ -326,7 +330,8 @@ func (s *Server) openFeed(ctx context.Context, t *cameraTarget, transport string
 		}
 		f := s.feeds[t.serial]
 		if f == nil {
-			fctx, cancel := context.WithCancel(context.Background())
+			// Retain correlation, not the request's cancellation or baggage.
+			fctx, cancel := context.WithCancel(trace.ContextWithSpanContext(context.Background(), trace.SpanContextFromContext(ctx)))
 			f = &cameraFeed{serial: t.serial, ready: make(chan struct{}), gone: make(chan struct{}), cancel: cancel, subs: map[chan tunnel.Frame]struct{}{}}
 			s.feeds[t.serial] = f
 			go s.startFeed(fctx, t, st, caps, transport, f)
@@ -338,6 +343,7 @@ func (s *Server) openFeed(ctx context.Context, t *cameraTarget, transport string
 		case <-ctx.Done():
 			return nil, nil, ctx.Err()
 		}
+		telemetry.Event(ctx, "camera.feed_selected", attribute.String("bambu.camera.feed_trace_id", f.trace.TraceID().String()))
 		if f.err != nil {
 			return nil, nil, f.err
 		}
@@ -400,6 +406,12 @@ func (s *Server) scheduleIdle(f *cameraFeed) {
 // startFeed fetches credentials, opens the tunnel and pumps frames. ctx is
 // the feed's own lifetime; server shutdown cancels it.
 func (s *Server) startFeed(ctx context.Context, t *cameraTarget, st *mqtt.DeviceState, caps liveview.Capabilities, transport string, f *cameraFeed) {
+	ctx, finish := telemetry.Start(ctx, "camera.feed")
+	f.trace = trace.SpanContextFromContext(ctx)
+	var feedErr error
+	defer func() { finish(feedErr) }()
+	telemetry.Active(ctx, "bambu.camera.active_feeds", 1)
+	defer telemetry.Active(ctx, "bambu.camera.active_feeds", -1)
 	openCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	url, err := s.tunnelURL(openCtx, t, st, caps, transport, f)
 	if err == nil {
@@ -411,6 +423,8 @@ func (s *Server) startFeed(ctx context.Context, t *cameraTarget, st *mqtt.Device
 	}
 	cancel()
 	if err != nil {
+		feedErr = err
+		telemetry.Event(ctx, "camera.open_failed")
 		f.err = err
 		s.log.Printf("camera %s: open failed: %v", t.serial, err)
 		s.camMu.Lock()
@@ -425,6 +439,7 @@ func (s *Server) startFeed(ctx context.Context, t *cameraTarget, st *mqtt.Device
 	f.hdr = f.sess.Header()
 	f.startAt = time.Now()
 	v, _ := f.hdr.Video()
+	telemetry.Event(ctx, "camera.opened")
 	s.log.Printf("camera %s: streaming %s %dx%d via %s (%s)", t.serial, v.Codec, v.Width, v.Height, f.transport, f.source)
 	close(f.ready)
 	// The opener may have gone away before subscribing; do not leak the tunnel.
@@ -440,12 +455,20 @@ func (s *Server) startFeed(ctx context.Context, t *cameraTarget, st *mqtt.Device
 	for {
 		fr, err := f.sess.Read()
 		if err != nil {
+			reason := "eof"
 			if !errors.Is(err, io.EOF) && ctx.Err() == nil {
+				feedErr = err
+				reason = "read_failed"
 				s.log.Printf("camera %s: stream ended: %v", t.serial, err)
+			} else if ctx.Err() != nil {
+				reason = "closed"
 			}
+			telemetry.Event(ctx, "camera.feed_ended", attribute.String("bambu.reason", reason))
 			s.closeFeed(f, err)
 			return
 		}
+		telemetry.Count(ctx, "bambu.camera.frames", 1)
+		telemetry.Count(ctx, "bambu.camera.received.bytes", int64(len(fr.Payload)))
 		f.mu.Lock()
 		f.frames++
 		if v.Codec == "jpeg" && fr.Sync() {
@@ -455,6 +478,7 @@ func (s *Server) startFeed(ctx context.Context, t *cameraTarget, st *mqtt.Device
 			select {
 			case ch <- fr:
 			default:
+				telemetry.Count(ctx, "bambu.camera.slow_viewer_drops", 1)
 				// A viewer that cannot keep up is dropped; its handler sees
 				// the closed channel once its blocked write times out.
 				delete(f.subs, ch)
@@ -601,16 +625,22 @@ func writeCameraErr(w http.ResponseWriter, err error) {
 
 // viewerWriter writes frames to one viewer with a per-write deadline.
 type viewerWriter struct {
-	w  http.ResponseWriter
-	rc *http.ResponseController
+	ctx context.Context
+	w   http.ResponseWriter
+	rc  *http.ResponseController
 }
 
 func (v viewerWriter) write(p []byte) error {
 	_ = v.rc.SetWriteDeadline(time.Now().Add(cameraWriteTimeout))
 	if _, err := v.w.Write(p); err != nil {
+		telemetry.Event(v.ctx, "camera.viewer_write_failed", attribute.String("error.type", telemetry.ErrorType(err)))
 		return err
 	}
-	return v.rc.Flush()
+	err := v.rc.Flush()
+	if err != nil {
+		telemetry.Event(v.ctx, "camera.viewer_flush_failed", attribute.String("error.type", telemetry.ErrorType(err)))
+	}
+	return err
 }
 
 // handleCameraStream streams the camera: multipart/x-mixed-replace JPEG for
@@ -627,6 +657,9 @@ func (s *Server) handleCameraStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.release(f, ch)
+	telemetry.Active(r.Context(), "bambu.camera.active_viewers", 1)
+	defer telemetry.Active(r.Context(), "bambu.camera.active_viewers", -1)
+	defer telemetry.Event(r.Context(), "camera.viewer_ended")
 	// A stream outlives the request that opened it, so on a hosted server the
 	// credential is checked again periodically (as /events does): a revoked
 	// key or a signed-out account loses the picture within an interval.
@@ -641,7 +674,7 @@ func (s *Server) handleCameraStream(w http.ResponseWriter, r *http.Request) {
 		return err == nil
 	}
 	v, _ := f.hdr.Video()
-	vw := viewerWriter{w: w, rc: http.NewResponseController(w)}
+	vw := viewerWriter{ctx: r.Context(), w: w, rc: http.NewResponseController(w)}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Camera-Codec", v.Codec)
 	w.Header().Set("X-Camera-Transport", f.transport)
@@ -724,7 +757,9 @@ const snapshotTimeout = 15 * time.Second
 
 // cameraSnapshot returns the latest JPEG from the printer, opening the feed
 // when needed.
-func (s *Server) cameraSnapshot(ctx context.Context, t *cameraTarget, transport string) ([]byte, error) {
+func (s *Server) cameraSnapshot(ctx context.Context, t *cameraTarget, transport string) (jpeg []byte, resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "camera.snapshot")
+	defer func() { finish(resultErr) }()
 	f, ch, err := s.openFeed(ctx, t, transport)
 	if err != nil {
 		return nil, err
@@ -738,6 +773,7 @@ func (s *Server) cameraSnapshot(ctx context.Context, t *cameraTarget, transport 
 	latest, at := f.latest, f.latestAt
 	f.mu.Unlock()
 	if latest != nil && time.Since(at) < 5*time.Second {
+		telemetry.Count(ctx, "bambu.camera.snapshot_cache_hits", 1)
 		return latest, nil
 	}
 	timer := time.NewTimer(snapshotTimeout)

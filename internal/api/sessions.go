@@ -16,6 +16,7 @@ import (
 	"github.com/lordbagel42/bambu-rea/internal/store"
 	"github.com/lordbagel42/bambu-rea/pkg/bambu/cloud"
 	"github.com/lordbagel42/bambu-rea/pkg/bambu/mqtt"
+	"github.com/lordbagel42/bambu-rea/pkg/bambu/telemetry"
 )
 
 // session is the per-credential state: a cloud client bound to a Bambu access
@@ -118,7 +119,9 @@ func credential(r *http.Request) string {
 }
 
 // authenticate resolves the request's credential to a principal.
-func (s *Server) authenticate(ctx context.Context, cred string) (*principal, error) {
+func (s *Server) authenticate(ctx context.Context, cred string) (result *principal, resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "auth.authenticate")
+	defer func() { finish(resultErr) }()
 	if cred == "" {
 		return nil, errUnauthorized("Authorization: Bearer <bambu access token or API key> required")
 	}

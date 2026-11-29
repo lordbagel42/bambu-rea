@@ -18,6 +18,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -308,5 +309,44 @@ func TestUnmarshalLenientCoercesGsonShapes(t *testing.T) {
 	}
 	if err := unmarshalLenient([]byte(`{"n":"abc"}`), &strict); err == nil {
 		t.Fatal("expected a type error for a non-numeric string")
+	}
+}
+
+func TestPrintTaskPreservesExplicitEmptyValues(t *testing.T) {
+	// Handy's write$Self emits these fields when non-null, even if empty.
+	// Exercise the typed endpoint against a local server only; no printer runs.
+	for name, input := range map[string]string{
+		"omitted":                 `{}`,
+		"explicit empty and zero": `{"cover":"","plateName":"","bizType":"","amsDetailMapping":[],"amsMapping":[],"amsMapping2":[],"filamentSettingIds":[],"filamentColour":[],"skipObjects":[],"nozzleInfos":[],"nozzleMapping":[],"sliceCfg":{},"useAms":false,"isPublicProfile":false,"jobType":0,"extrudeCaliFlag":0,"slicer_settings_version":""}`,
+		"populated":               `{"cover":"https://example.test/plate.png","plateName":"Plate 2","profileId":1135130549,"plateIndex":2,"repetitions":3,"jobType":1,"nozzleDiameter":0.6,"skipObjects":["object-7"],"sliceCfg":{"plate_2":["a","b"]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var want map[string]any
+			if err := json.Unmarshal([]byte(input), &want); err != nil {
+				t.Fatal(err)
+			}
+			c, _ := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/user-service/my/task" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+				var got map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Error(err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("task body = %v, want %v", got, want)
+				}
+				_, _ = w.Write([]byte(`{"id":7}`))
+			}))
+			c.Signer = fakeSigner{}
+			var body model.CreatePrintRequestBody
+			if err := json.Unmarshal([]byte(input), &body); err != nil {
+				t.Fatal(err)
+			}
+			out, err := c.PostUserServiceMyTask(context.Background(), &body, nil)
+			if err != nil || out.Id == nil || *out.Id != 7 {
+				t.Fatalf("response = %+v, error = %v", out, err)
+			}
+		})
 	}
 }

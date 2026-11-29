@@ -1361,56 +1361,56 @@ type CreatePrintAmsSlotIds struct {
 
 // CreatePrintRequestBody is com.bambulab.bambulab.feature.design.presentation.print.model.CreatePrintRequestBody.
 type CreatePrintRequestBody struct {
-	AmsDetailMapping         []AmsDetailMapping      `json:"amsDetailMapping,omitempty"`
-	AmsMapping               []int                   `json:"amsMapping,omitempty"`
-	AmsMapping2              []CreatePrintAmsSlotIds `json:"amsMapping2,omitempty"`
+	AmsDetailMapping         []AmsDetailMapping      `json:"amsDetailMapping,omitzero"`
+	AmsMapping               []int                   `json:"amsMapping,omitzero"`
+	AmsMapping2              []CreatePrintAmsSlotIds `json:"amsMapping2,omitzero"`
 	AutoBedLeveling          *int                    `json:"autoBedLeveling,omitempty"`
 	BedLeveling              *bool                   `json:"bedLeveling,omitempty"`
-	BedType                  string                  `json:"bedType,omitempty"`
-	BizKey                   string                  `json:"bizKey,omitempty"`
-	BizType                  BizType                 `json:"bizType,omitempty"`
-	Cfg                      string                  `json:"cfg,omitempty"`
+	BedType                  *string                 `json:"bedType,omitempty"`
+	BizKey                   *string                 `json:"bizKey,omitempty"`
+	BizType                  *BizType                `json:"bizType,omitempty"`
+	Cfg                      *string                 `json:"cfg,omitempty"`
 	CheckPreset              *int                    `json:"checkPreset,omitempty"`
-	Cover                    string                  `json:"cover,omitempty"`
+	Cover                    *string                 `json:"cover,omitempty"`
 	DesignId                 *int64                  `json:"designId,omitempty"`
 	DeviceAccessories        *DeviceAccessories      `json:"deviceAccessories,omitempty"`
-	DeviceId                 string                  `json:"deviceId,omitempty"`
+	DeviceId                 *string                 `json:"deviceId,omitempty"`
 	EnableArcFitting         *int                    `json:"enableArcFitting,omitempty"`
 	EnableFilamentDynamicMap int                     `json:"enableFilamentDynamicMap,omitempty"`
 	ExtrudeCaliManualMode    *int                    `json:"extrudeCaliManualMode,omitempty"`
 	ExtruderCaliFlag         *int                    `json:"extrudeCaliFlag,omitempty"`
-	ExtruderNozzleCount      string                  `json:"extruderNozzleCount,omitempty"`
-	ExtruderNozzleVolumeType string                  `json:"extruderNozzleVolumeType,omitempty"`
-	FilamentColour           []string                `json:"filamentColour,omitempty"`
-	FilamentIds              []string                `json:"filamentSettingIds,omitempty"`
-	FilamentMapMode          string                  `json:"filamentMapMode,omitempty"`
-	FilamentNozzleMap        string                  `json:"filamentNozzleMap,omitempty"`
-	FilamentVolumeMap        string                  `json:"filamentVolumeMap,omitempty"`
+	ExtruderNozzleCount      *string                 `json:"extruderNozzleCount,omitempty"`
+	ExtruderNozzleVolumeType *string                 `json:"extruderNozzleVolumeType,omitempty"`
+	FilamentColour           []string                `json:"filamentColour,omitzero"`
+	FilamentIds              []string                `json:"filamentSettingIds,omitzero"`
+	FilamentMapMode          *string                 `json:"filamentMapMode,omitempty"`
+	FilamentNozzleMap        *string                 `json:"filamentNozzleMap,omitempty"`
+	FilamentVolumeMap        *string                 `json:"filamentVolumeMap,omitempty"`
 	FlowCali                 *bool                   `json:"flowCali,omitempty"`
 	HasFilamentSwitcher      int                     `json:"hasFilamentSwitcher,omitempty"`
 	InstanceId               *int64                  `json:"instanceId,omitempty"`
 	IsPublicProfile          *bool                   `json:"isPublicProfile,omitempty"`
 	JobType                  *int                    `json:"jobType,omitempty"`
-	MatchFilamentMode        string                  `json:"matchFilamentMode,omitempty"`
-	Mode                     string                  `json:"mode,omitempty"`
-	ModelId                  string                  `json:"modelId,omitempty"`
+	MatchFilamentMode        *string                 `json:"matchFilamentMode,omitempty"`
+	Mode                     *string                 `json:"mode,omitempty"`
+	ModelId                  *string                 `json:"modelId,omitempty"`
 	NozzleDiameter           *float64                `json:"nozzleDiameter,omitempty"`
-	NozzleInfos              []PrintNozzleInfoBody   `json:"nozzleInfos,omitempty"`
-	NozzleMapping            []int                   `json:"nozzleMapping,omitempty"`
+	NozzleInfos              []PrintNozzleInfoBody   `json:"nozzleInfos,omitzero"`
+	NozzleMapping            []int                   `json:"nozzleMapping,omitzero"`
 	NozzleOffsetCali         *int                    `json:"nozzleOffsetCali,omitempty"`
-	NozzleVolumeType         string                  `json:"nozzleVolumeType,omitempty"`
+	NozzleVolumeType         *string                 `json:"nozzleVolumeType,omitempty"`
 	PlateId                  *int                    `json:"plateId,omitempty"`
 	PlateIndex               *int                    `json:"plateIndex,omitempty"`
-	PlateName                string                  `json:"plateName,omitempty"`
-	PrimeVolumeMode          string                  `json:"primeVolumeMode,omitempty"`
+	PlateName                *string                 `json:"plateName,omitempty"`
+	PrimeVolumeMode          *string                 `json:"primeVolumeMode,omitempty"`
 	ProfileId                *int64                  `json:"profileId,omitempty"`
 	Repetitions              *int                    `json:"repetitions,omitempty"`
-	SkipObjects              []string                `json:"skipObjects,omitempty"`
-	SliceCfg                 map[string][]string     `json:"sliceCfg,omitempty"`
-	SlicerSettingsVersion    string                  `json:"slicer_settings_version,omitempty"`
+	SkipObjects              []string                `json:"skipObjects,omitzero"`
+	SliceCfg                 map[string][]string     `json:"sliceCfg,omitzero"`
+	SlicerSettingsVersion    *string                 `json:"slicer_settings_version,omitempty"`
 	Timelapse                *bool                   `json:"timelapse,omitempty"`
-	Title                    string                  `json:"title,omitempty"`
-	Unikey                   string                  `json:"unikey,omitempty"`
+	Title                    *string                 `json:"title,omitempty"`
+	Unikey                   *string                 `json:"unikey,omitempty"`
 	UseAms                   *bool                   `json:"useAms,omitempty"`
 	VibrationCali            *bool                   `json:"vibrationCali,omitempty"`
 }

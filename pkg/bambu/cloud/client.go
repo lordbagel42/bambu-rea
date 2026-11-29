@@ -15,6 +15,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lordbagel42/bambu-rea/pkg/bambu/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // App identity constants from the APK (BblHeaderInterceptor / BuildConfig).
@@ -222,7 +225,20 @@ func (c *Client) Do(ctx context.Context, r Request, out any) error {
 	return c.call(ctx, ep, r.Path, r.Query, r.Headers, r.Body, out)
 }
 
-func (c *Client) call(ctx context.Context, ep *Endpoint, path string, q url.Values, h http.Header, body any, out any) error {
+func (c *Client) call(ctx context.Context, ep *Endpoint, path string, q url.Values, h http.Header, body any, out any) (err error) {
+	operation := "unknown"
+	for _, known := range Endpoints {
+		if ep.Method == known.Method && matchesTemplate(known.Path, path) {
+			operation = known.Name
+			break
+		}
+	}
+	ctx, finish := telemetry.Start(ctx, "cloud.call", attribute.String("bambu.cloud.endpoint", operation))
+	phase := "encode"
+	defer func() {
+		telemetry.Event(ctx, "cloud.completed", attribute.String("bambu.phase", phase))
+		finish(err)
+	}()
 	u := c.BaseURL(path) + strings.TrimPrefix(path, "/")
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -249,6 +265,7 @@ func (c *Client) call(ctx context.Context, ep *Endpoint, path string, q url.Valu
 		rdr = bytes.NewReader(buf)
 		contentType = "application/json; charset=utf-8"
 	}
+	phase = "request"
 	req, err := http.NewRequestWithContext(ctx, ep.Method, u, rdr)
 	if err != nil {
 		return err
@@ -262,6 +279,7 @@ func (c *Client) call(ctx context.Context, ep *Endpoint, path string, q url.Valu
 			req.Header.Set(k, v)
 		}
 	}
+	phase = "authorization"
 	if ep.Signed && c.Signer != nil && req.Header.Get("x-bbl-device-security-sign") == "" {
 		certID, sign, err := c.Signer.SignedHeaders(ctx)
 		if err != nil {
@@ -275,18 +293,25 @@ func (c *Client) call(ctx context.Context, ep *Endpoint, path string, q url.Valu
 			req.Header.Set("X-BBL-Client-ID", id)
 		}
 	}
+	phase = "transport"
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	telemetry.Event(ctx, "cloud.response", attribute.Int("http.response.status_code", resp.StatusCode))
+	phase = "read"
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return parseAPIError(ep.Method, path, resp.StatusCode, data)
+		phase = "upstream_rejected"
+		ae := parseAPIError(ep.Method, path, resp.StatusCode, data)
+		telemetry.Event(ctx, "cloud.rejected", attribute.Int("bambu.cloud.code", ae.Code))
+		return ae
 	}
+	phase = "decode"
 	if out == nil {
 		return nil
 	}
@@ -301,6 +326,20 @@ func (c *Client) call(ctx context.Context, ep *Endpoint, path string, q url.Valu
 		return fmt.Errorf("cloud: decode %s %s response: %w", ep.Method, path, err)
 	}
 	return nil
+}
+
+// Only a catalog name is recorded, never a caller-supplied concrete path.
+func matchesTemplate(template, actual string) bool {
+	t, a := strings.Split(strings.Trim(template, "/"), "/"), strings.Split(strings.Trim(actual, "/"), "/")
+	if len(t) != len(a) {
+		return false
+	}
+	for i := range t {
+		if t[i] != a[i] && !(strings.HasPrefix(t[i], "{") && strings.HasSuffix(t[i], "}")) {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Client) applyStandardHeaders(req *http.Request) {

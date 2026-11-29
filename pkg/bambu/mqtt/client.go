@@ -15,6 +15,8 @@ import (
 	"time"
 
 	paho "github.com/eclipse/paho.mqtt.golang"
+	"github.com/lordbagel42/bambu-rea/pkg/bambu/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // LocalCAPEM is res/raw/bbl_local_ca.pem from the APK: the "BBL CA2 RSA" root that
@@ -198,7 +200,9 @@ func (c *Client) SetSecure(serial string, sc *SecureChannel) {
 }
 
 // Connect opens the broker session and blocks until CONNACK or ctx is done.
-func Connect(ctx context.Context, cfg Config) (*Client, error) {
+func Connect(ctx context.Context, cfg Config) (result *Client, resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "mqtt.connect")
+	defer func() { finish(resultErr) }()
 	if cfg.Timeout == 0 {
 		cfg.Timeout = DefaultTimeout
 	}
@@ -230,7 +234,11 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 		SetConnectRetry(false).
 		SetOrderMatters(false).
 		SetDefaultPublishHandler(c.onMessage).
+		SetConnectionLostHandler(func(paho.Client, error) {
+			telemetry.Count(context.Background(), "bambu.mqtt.connection_lost", 1)
+		}).
 		SetOnConnectHandler(func(pc paho.Client) {
+			telemetry.Count(context.Background(), "bambu.mqtt.connections", 1)
 			// Re-subscribe after reconnects.
 			c.mu.Lock()
 			serials := make([]string, 0, len(c.subs))
@@ -239,7 +247,13 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 			}
 			c.mu.Unlock()
 			for _, sn := range serials {
-				pc.Subscribe("device/"+sn+topicReportSuffix, 0, c.onMessage)
+				tok := pc.Subscribe("device/"+sn+topicReportSuffix, 0, c.onMessage)
+				go func() {
+					if tok.WaitTimeout(cfg.Timeout) && tok.Error() == nil {
+						return
+					}
+					telemetry.Count(context.Background(), "bambu.mqtt.resubscribe_failed", 1)
+				}()
 			}
 		})
 	c.paho = paho.NewClient(opts)
@@ -269,7 +283,9 @@ func (c *Client) IsConnected() bool { return c.paho.IsConnectionOpen() }
 
 // Subscribe starts receiving device/<sn>/report for a printer and keeps the
 // subscription across reconnects. It is idempotent.
-func (c *Client) Subscribe(ctx context.Context, serial string) error {
+func (c *Client) Subscribe(ctx context.Context, serial string) (resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "mqtt.subscribe")
+	defer func() { finish(resultErr) }()
 	c.mu.Lock()
 	already := c.subs[serial]
 	c.subs[serial] = true
@@ -291,7 +307,9 @@ func (c *Client) Subscribe(ctx context.Context, serial string) error {
 }
 
 // Unsubscribe stops the report stream for a printer.
-func (c *Client) Unsubscribe(ctx context.Context, serial string) error {
+func (c *Client) Unsubscribe(ctx context.Context, serial string) (resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "mqtt.unsubscribe")
+	defer func() { finish(resultErr) }()
 	c.mu.Lock()
 	delete(c.subs, serial)
 	c.mu.Unlock()
@@ -343,7 +361,9 @@ func Encode(userID, sequenceID string, cmd Command, sc *SecureChannel) ([]byte, 
 
 // Publish sends cmd to device/<sn>/request without waiting for a reply and
 // returns the sequence id used.
-func (c *Client) Publish(ctx context.Context, serial string, cmd Command) (string, error) {
+func (c *Client) Publish(ctx context.Context, serial string, cmd Command) (sequence string, resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "mqtt.publish", attribute.String("bambu.mqtt.command", catalogCommand(cmd)))
+	defer func() { finish(resultErr) }()
 	seq := c.NextSequenceID()
 	payload, err := Encode(c.cfg.UserID, seq, cmd, c.Secure(serial))
 	if err != nil {
@@ -358,11 +378,23 @@ func (c *Client) Publish(ctx context.Context, serial string, cmd Command) (strin
 
 // Send publishes cmd and waits for the reply with the same sequence_id, or until
 // the configured timeout / ctx expires. The report subscription is created if missing.
-func (c *Client) Send(ctx context.Context, serial string, cmd Command) (*Response, error) {
+func (c *Client) Send(ctx context.Context, serial string, cmd Command) (response *Response, resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "mqtt.send", attribute.String("bambu.mqtt.command", catalogCommand(cmd)))
+	phase := "subscribe"
+	defer func() {
+		telemetry.Event(ctx, "mqtt.completed", attribute.String("bambu.phase", phase))
+		if response != nil {
+			telemetry.Event(ctx, "mqtt.reply", attribute.Int("bambu.mqtt.errno", response.Errno), attribute.Int("bambu.mqtt.err_code", response.ErrCode))
+			finish(response.Err())
+		} else {
+			finish(resultErr)
+		}
+	}()
 	if err := c.Subscribe(ctx, serial); err != nil {
 		return nil, err
 	}
 	seq := c.NextSequenceID()
+	phase = "encode"
 	payload, err := Encode(c.cfg.UserID, seq, cmd, c.Secure(serial))
 	if err != nil {
 		return nil, err
@@ -376,12 +408,14 @@ func (c *Client) Send(ctx context.Context, serial string, cmd Command) (*Respons
 		delete(c.pending, seq)
 		c.mu.Unlock()
 	}()
+	phase = "publish"
 	tok := c.paho.Publish("device/"+serial+topicRequestSuffix, 0, false, payload)
 	if err := waitToken(ctx, tok); err != nil {
 		return nil, fmt.Errorf("mqtt: publish %s/%s: %w", cmd.Module, cmd.Command, err)
 	}
 	timer := time.NewTimer(c.cfg.Timeout)
 	defer timer.Stop()
+	phase = "reply_wait"
 	select {
 	case r := <-ch:
 		return r, nil
@@ -390,6 +424,15 @@ func (c *Client) Send(ctx context.Context, serial string, cmd Command) (*Respons
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+func catalogCommand(cmd Command) string {
+	for _, spec := range Specs {
+		if spec.Module == cmd.Module && spec.Command == cmd.Command {
+			return spec.Name
+		}
+	}
+	return "unknown"
 }
 
 // Watch returns a channel that receives every report for serial until cancel is
@@ -440,6 +483,8 @@ func intOf(v any) int {
 }
 
 func (c *Client) onMessage(_ paho.Client, m paho.Message) {
+	telemetry.Count(context.Background(), "bambu.mqtt.reports", 1)
+	telemetry.Count(context.Background(), "bambu.mqtt.received.bytes", int64(len(m.Payload())))
 	topic := m.Topic()
 	serial := serialFromTopic(topic)
 	rep := Report{Serial: serial, Topic: topic, Payload: m.Payload(), ReceivedAt: time.Now()}
@@ -464,6 +509,9 @@ func (c *Client) onMessage(_ paho.Client, m paho.Message) {
 			rep.ErrCode = intOf(mod["err_code"])
 			break
 		}
+	}
+	if body == nil {
+		telemetry.Count(context.Background(), "bambu.mqtt.malformed_reports", 1)
 	}
 	c.mu.Lock()
 	if st := c.state[serial]; st != nil && body != nil {
@@ -491,6 +539,7 @@ func (c *Client) onMessage(_ paho.Client, m paho.Message) {
 		select {
 		case w <- rep:
 		default:
+			telemetry.Count(context.Background(), "bambu.mqtt.watcher_drops", 1)
 		}
 	}
 }

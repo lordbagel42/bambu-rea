@@ -365,6 +365,16 @@ curl $B 'localhost:8080/v1/cloud/mall-app-bff/...'        # routed to ap-store-a
 The service path is normalised (`.`, `..` and `//` resolved) and may not contain
 `%`, `?` or `#`; put query parameters in the query string.
 
+The Go client's `model.CreatePrintRequestBody` preserves Handy's distinction
+between absent and explicitly empty values. Its nullable strings (and `BizType`)
+use pointers: nil omits the field, while a pointer to `""` sends an empty string.
+Nil slices/maps are omitted; allocated empty slices/maps send `[]`/`{}`. Callers
+updating from the earlier value-string model must use pointers in struct literals.
+This fixes typed-request serialization, not task construction: the HTTP and MCP
+cloud passthroughs forward the supplied body without adding print-screen defaults.
+Cloud print-start acceptance remains unverified; a successful upload or profile
+lookup is not evidence that a task can start.
+
 Endpoints the app signs with its IoT app certificate are signed automatically
 (`x-bbl-app-certification-id`, `x-bbl-device-security-sign`, `X-BBL-Client-ID`)
 using the fetched or supplied app certificate; `X-Bambu-Signed: 1` forces signing
@@ -405,6 +415,70 @@ on any other endpoint.
 - Camera streaming depends on Bambu's closed network plugin; only the TUTK
   relay has been exercised (A1 mini). Agora (X1/H2) is untested, and snapshots
   of H.264 cameras are not available.
+
+## OpenTelemetry and agent diagnostics
+
+`bambu-api` records OpenTelemetry traces, structured logs and metrics from HTTP
+and MCP requests, authentication, cloud request stages/status codes, MQTT
+connections/commands/replies, camera feeds/snapshots, and account-store operations.
+Traffic counters cover MQTT reports, camera frames/bytes, slow-consumer drops,
+active HTTP requests and camera feeds. Runtime gauges report heap bytes,
+goroutines and GC cycles. All operations are traced; frames/reports are counted,
+not individually logged. HTTP responses include `X-Trace-ID` for correlation.
+Incoming public trace headers are not trusted or forwarded to Bambu.
+
+The service always keeps a **bounded best-effort local archive**, unless
+`OTEL_SDK_DISABLED=true`. `BAMBU_TELEMETRY_DIR` overrides its directory; the
+default is `telemetry/` beside `-db`, or the user's cache directory without a
+database. On Nomad this is `/data/telemetry`, on the existing persistent volume.
+It retains four 8 MiB segments, with private directory/file permissions and an
+8 KiB per-record cap. Traces/logs use bounded asynchronous SDK queues (8192
+records each); overload or I/O failure can lose diagnostics, not block printer
+commands. Startup fails if the archive cannot be opened; subsequent export
+failures emit sanitized warnings. Normal batches arrive within about a second;
+metrics are collected every 15 seconds and all signals flush on graceful exit.
+
+The same safe JSONL records go to stdout, so agents can use Nomad's existing
+operator log API without SSH, exec, or a new publicly accessible admin route:
+
+Stdout has a separate bounded best-effort queue: a stalled scheduler log pipe
+does not stop the local archive or hold shutdown indefinitely. Runtime metrics
+include stdout copy failures and dropped records. A shared camera feed keeps
+its own lifetime; `camera.feed_selected` links later viewers to its trace ID.
+
+```sh
+go run ./cmd/bambu-telemetry -nomad "$NOMAD_ADDR" -signal log -limit 100
+go run ./cmd/bambu-telemetry -nomad "$NOMAD_ADDR" -trace-id <X-Trace-ID> -limit 500
+```
+
+The reader selects the newest running `bambu-api` allocation (`-job` overrides
+the job), reads only its latest 2 MiB stdout snapshot, and filters by `-signal`,
+`-trace-id`, inclusive RFC3339 `-since`, and `-limit` (1–500). It emits the last
+matching records in archive order as JSONL. Remote results are a recent snapshot,
+not a complete trace guarantee; rotation, queue drops, or an older allocation
+can leave gaps. Existing `NOMAD_TOKEN` and `NOMAD_NAMESPACE` are honored; account
+API keys do not grant diagnostics access. `BAMBU_TELEMETRY_STDOUT=0` disables
+stdout copies. The Docker image also includes the reader for local archives:
+
+```sh
+bambu-telemetry -dir /data/telemetry -signal span -limit 100
+```
+
+Telemetry intentionally excludes request/response bodies, raw errors, URLs,
+headers, account/printer IDs, MQTT topics, filenames, G-code, credentials,
+signatures, camera tickets/images, and plugin output. Only known catalog names,
+fixed route patterns, finite failure stages and numeric service/printer codes
+are recorded. Existing application/plugin stderr is **not** bridged wholesale
+into OTel. Resources are fixed to service name, build version and a generated
+instance ID; unrestricted `OTEL_RESOURCE_ATTRIBUTES` is rejected.
+
+**No Axiom upload is enabled by default.** Later, configure an OTLP/HTTP protobuf
+receiver with `OTEL_EXPORTER_OTLP_ENDPOINT`, or signal-specific
+`OTEL_EXPORTER_OTLP_{TRACES,LOGS,METRICS}_ENDPOINT`. Standard exporter headers,
+TLS and timeout settings are supported by the OTel exporters. Keep credentials
+in the deployment secret mechanism, not source/config flags. An endpoint must
+be explicitly set: headers alone do not enable export. Only `http/protobuf`
+is supported; local persistence remains independent of remote export failures.
 
 ## Deploying
 

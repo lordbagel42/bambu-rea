@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lordbagel42/bambu-rea/pkg/bambu/telemetry"
 	_ "modernc.org/sqlite"
 )
 
@@ -111,7 +112,9 @@ func Open(path string, dataKey []byte) (*Store, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) migrate(ctx context.Context) error {
+func (s *Store) migrate(ctx context.Context) (resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "store.migrate")
+	defer func() { finish(resultErr) }()
 	_, err := s.db.ExecContext(ctx, `
 CREATE TABLE IF NOT EXISTS accounts (
 	uid              TEXT PRIMARY KEY,
@@ -143,7 +146,9 @@ CREATE INDEX IF NOT EXISTS api_keys_account ON api_keys(account_uid);
 // SaveLogin upserts the account's session after a successful cloud login. A new
 // account gets a random, stable hardware id that its MQTT client id and
 // X-BBL-Device-ID will use from then on.
-func (s *Store) SaveLogin(ctx context.Context, l Login) (*Account, error) {
+func (s *Store) SaveLogin(ctx context.Context, l Login) (result *Account, resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "store.save_login")
+	defer func() { finish(resultErr) }()
 	if l.UID == "" || l.Token == "" {
 		return nil, errors.New("store: uid and token required")
 	}
@@ -181,7 +186,9 @@ func (s *Store) Account(ctx context.Context, uid string) (*Account, error) {
 
 // Session returns the account and its decrypted tokens. ErrSignedOut is
 // returned (with the Account still filled in) when the token has been cleared.
-func (s *Store) Session(ctx context.Context, uid string) (*Session, error) {
+func (s *Store) Session(ctx context.Context, uid string) (result *Session, resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "store.session")
+	defer func() { finish(resultErr) }()
 	row := s.db.QueryRowContext(ctx, `SELECT uid, email, hardware_id, token, refresh_token, encrypted, token_expires_at, created_at, last_login_at FROM accounts WHERE uid = ?`, uid)
 	var (
 		sess      Session
@@ -215,7 +222,9 @@ func (s *Store) Session(ctx context.Context, uid string) (*Session, error) {
 
 // ClearSession forgets the account's tokens; its keys stay but stop working
 // until the next login.
-func (s *Store) ClearSession(ctx context.Context, uid string) error {
+func (s *Store) ClearSession(ctx context.Context, uid string) (resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "store.clear_session")
+	defer func() { finish(resultErr) }()
 	res, err := s.db.ExecContext(ctx, `UPDATE accounts SET token = NULL, refresh_token = NULL WHERE uid = ?`, uid)
 	if err != nil {
 		return err
@@ -229,7 +238,9 @@ func (s *Store) ClearSession(ctx context.Context, uid string) error {
 // ---------------------------------------------------------------- keys
 
 // CreateKey mints a key for the account and returns the secret exactly once.
-func (s *Store) CreateKey(ctx context.Context, uid, name string) (string, *APIKey, error) {
+func (s *Store) CreateKey(ctx context.Context, uid, name string) (resultSecret string, key *APIKey, resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "store.create_key")
+	defer func() { finish(resultErr) }()
 	if _, err := s.Account(ctx, uid); err != nil {
 		return "", nil, err
 	}
@@ -249,7 +260,9 @@ func (s *Store) CreateKey(ctx context.Context, uid, name string) (string, *APIKe
 }
 
 // ResolveKey looks a secret up and records its use. Unknown keys yield ErrNotFound.
-func (s *Store) ResolveKey(ctx context.Context, secret string) (*APIKey, error) {
+func (s *Store) ResolveKey(ctx context.Context, secret string) (result *APIKey, resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "store.resolve_key")
+	defer func() { finish(resultErr) }()
 	if !IsKey(secret) {
 		return nil, ErrNotFound
 	}
@@ -273,7 +286,9 @@ func (s *Store) ResolveKey(ctx context.Context, secret string) (*APIKey, error) 
 }
 
 // ListKeys returns the account's keys, newest first.
-func (s *Store) ListKeys(ctx context.Context, uid string) ([]APIKey, error) {
+func (s *Store) ListKeys(ctx context.Context, uid string) (result []APIKey, resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "store.list_keys")
+	defer func() { finish(resultErr) }()
 	rows, err := s.db.QueryContext(ctx, `SELECT id, account_uid, name, prefix, key_hash, created_at, last_used_at FROM api_keys WHERE account_uid = ? ORDER BY created_at DESC, id`, uid)
 	if err != nil {
 		return nil, err
@@ -291,7 +306,9 @@ func (s *Store) ListKeys(ctx context.Context, uid string) ([]APIKey, error) {
 }
 
 // DeleteKey revokes one of the account's keys.
-func (s *Store) DeleteKey(ctx context.Context, uid, id string) error {
+func (s *Store) DeleteKey(ctx context.Context, uid, id string) (resultErr error) {
+	ctx, finish := telemetry.Start(ctx, "store.delete_key")
+	defer func() { finish(resultErr) }()
 	res, err := s.db.ExecContext(ctx, `DELETE FROM api_keys WHERE id = ? AND account_uid = ?`, id, uid)
 	if err != nil {
 		return err
