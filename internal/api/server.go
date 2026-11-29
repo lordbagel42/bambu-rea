@@ -52,6 +52,12 @@ type Config struct {
 	TunnelLib    string
 	// TunnelLogs forwards the plugin's log lines to the server log.
 	TunnelLogs bool
+	// PrintHelper is the bambu-print executable for Studio-signed cloud print;
+	// empty looks it up on PATH. PrintLib is the libbambu_networking.so it loads.
+	PrintHelper string
+	PrintLib    string
+	// PrintLogs forwards bambu-print's stderr diagnostics to the server log.
+	PrintLogs bool
 	// PluginVersion is the Bambu Studio network plugin version reported to
 	// printers in tunnel URLs (net_ver/cli_ver).
 	PluginVersion string
@@ -226,6 +232,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /v1/devices/{sn}/camera/ticket", s.handleCameraTicket)
 	m.HandleFunc("GET /v1/devices/{sn}/camera/stream", s.handleCameraStream)
 	m.HandleFunc("GET /v1/devices/{sn}/camera/snapshot.jpg", s.handleCameraSnapshot)
+	m.HandleFunc("POST /v1/devices/{sn}/cloud-print", s.withSession(s.handleCloudPrint))
 	m.HandleFunc("GET /v1/devices/{sn}/security", s.handleSecurityStatus)
 	m.HandleFunc("POST /v1/devices/{sn}/security/exchange", s.handleSecurityExchange)
 	m.HandleFunc("DELETE /v1/devices/{sn}/security", s.handleSecurityDrop)

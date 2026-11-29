@@ -16,11 +16,13 @@ hosted instance is at <https://bambuapi.raygen.dev> ([docs](https://bambuapi.ray
 | Path | What |
 |---|---|
 | `cmd/bambu-api` | the HTTP server |
-| `cmd/bambu-tunnel` | cgo helper that loads Bambu Studio's network plugin for camera streaming (one process per printer) |
+| `cmd/bambu-tunnel` | cgo helper that loads Bambu Studio's network plugin (`libBambuSource.so`) for camera streaming (one process per printer) |
+| `cmd/bambu-print` | cgo/C++17 helper that loads Bambu Studio's network plugin (`libbambu_networking.so`) for Studio-signed cloud print (`POST /v1/printers/{sn}/cloud-print`) |
 | `cmd/bambu` | the CLI (talks to the HTTP API, in-process by default) |
 | `internal/api` | routes, per-credential sessions, OpenAPI document, Scalar docs + login page, MCP server |
 | `internal/store` | SQLite persistence: accounts (Bambu session per uid) and API keys |
 | `pkg/bambu/cloud` | REST client: auth, regions, generated models + endpoint catalog, IoT app-cert signing |
+| `pkg/bambu/cloudprint` | Bambu Studio cloud-print subprocess runner (`bambu-print`) and embedded Studio CA bundles |
 | `pkg/bambu/mqtt` | MQTT client (cloud + LAN), generated command catalog, G-code builders, secure channel signing, device state merge |
 | `pkg/bambu/liveview` | camera capabilities, live-view credentials (ttcode), `liveview/prepare`, `bambu:///` tunnel URLs; `tunnel/` runs `bambu-tunnel` |
 | `pkg/bambu/secure` | RSA / canonical-JSON helpers shared by both |

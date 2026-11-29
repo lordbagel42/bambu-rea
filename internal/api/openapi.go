@@ -158,6 +158,16 @@ func buildOpenAPI(region cloud.Region, publicURL string, hosted bool) map[string
 	paths["/v1/devices/{sn}/camera/snapshot.jpg"] = obj("get", obj("tags", []any{"printer"}, "security", bearerSec, "summary", "One JPEG frame from the camera (MJPEG cameras only)",
 		"parameters", []any{snParam, transportParam, ticketParam},
 		"responses", obj("200", obj("description", "image/jpeg"), "400", obj("description", "the camera is H.264-only; use /camera/stream"), "501", obj("description", "no liveview helper configured"), "404", obj("description", "printer has no remote camera"))))
+	paths["/v1/devices/{sn}/cloud-print"] = obj("post", obj("tags", []any{"printer"}, "security", bearerSec,
+		"summary", "Upload a sliced .gcode.3mf and start a Studio-signed cloud print task",
+		"description", "Uploads a sliced .gcode.3mf via Bambu Studio's libbambu_networking.so helper (bambu-print) and submits a Studio-signed cloud print task (POST /v1/user-service/my/task) so secured/non-Developer-Mode printers accept the print.",
+		"parameters", []any{snParam},
+		"requestBody", obj("required", true, "content", obj("multipart/form-data", obj("schema", obj("type", "object", "required", []any{"file"}, "properties", obj(
+			"file", obj("type", "string", "format", "binary", "description", "Sliced .gcode.3mf archive (up to 64 MiB)"),
+			"options", obj("type", "string", "description", "Optional JSON object with title, fileName, plateIndex, bedType, useAms, amsMapping, bedLeveling, flowCali, vibrationCali, layerInspect, timelapse")))))),
+		"responses", obj("200", obj("description", "Cloud print queued", "content", obj("application/json", obj("schema", obj("type", "object")))),
+			"400", obj("description", "Invalid multipart upload or options"), "401", obj("description", "Missing or rejected credential"),
+			"501", obj("description", "bambu-print helper not installed"), "502", obj("description", "Cloud print plugin/upstream failure"))))
 
 	paths["/v1/devices/{sn}/security"] = obj(
 		"get", obj("tags", []any{"security"}, "security", bearerSec, "summary", "Secure-channel status for the printer (cert id, printer cert, field encryption)",
