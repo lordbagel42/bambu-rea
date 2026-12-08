@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,6 +117,29 @@ func (s *Server) handleCloudPrint(w http.ResponseWriter, r *http.Request, sess *
 		return
 	}
 
+	res, err := s.startCloudPrint(r.Context(), sess, sn, filePath, baseName, opts)
+	if err != nil {
+		status, body := cloudPrintFailure(err)
+		writeJSON(w, status, body)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, obj(
+		"ok", true,
+		"serial", res.Serial,
+		"taskId", res.TaskID,
+		"jobId", res.JobID,
+		"projectId", res.ProjectID,
+		"profileId", res.ProfileID,
+		"pluginVersion", res.PluginVersion,
+		"result", res.Result,
+	))
+}
+
+// startCloudPrint runs Bambu Studio's network plugin to upload the sliced
+// archive at filePath and submit a Studio-signed cloud print task. REST and
+// MCP share it.
+func (s *Server) startCloudPrint(ctx context.Context, sess *principal, sn, filePath, baseName string, opts cloudPrintOptions) (*cloudprint.Result, error) {
 	// Resolve user identity for Studio's change_user envelope.
 	user := cloudprint.UserSession{
 		Token: sess.token,
@@ -124,7 +148,7 @@ func (s *Server) handleCloudPrint(w http.ResponseWriter, r *http.Request, sess *
 	if sess.account != nil && sess.account.Email != "" {
 		user.Account = sess.account.Email
 	}
-	if me, err := sess.cloud.GetUserServiceMyProfile(r.Context(), nil); err == nil {
+	if me, err := sess.cloud.GetUserServiceMyProfile(ctx, nil); err == nil {
 		if me.Uid != nil && user.UID == "" {
 			user.UID = fmt.Sprint(*me.Uid)
 		}
@@ -139,8 +163,7 @@ func (s *Server) handleCloudPrint(w http.ResponseWriter, r *http.Request, sess *
 		}
 	}
 	if user.UID == "" {
-		writeErr(w, http.StatusUnauthorized, "could not resolve Bambu account uid for session")
-		return
+		return nil, &cloudprint.PrintError{Stage: "login", Code: http.StatusUnauthorized, Message: "could not resolve Bambu account uid for session"}
 	}
 
 	country := "US"
@@ -188,7 +211,7 @@ func (s *Server) handleCloudPrint(w http.ResponseWriter, r *http.Request, sess *
 		logFn = func(line string) { s.log.Printf("cloudprint %s: %s", sn, line) }
 	}
 
-	res, err := cloudprint.Run(r.Context(), req, cloudprint.Options{
+	res, err := cloudprint.Run(ctx, req, cloudprint.Options{
 		Helper:  s.cfg.PrintHelper,
 		Lib:     s.cfg.PrintLib,
 		Timeout: 3 * time.Minute,
@@ -196,35 +219,29 @@ func (s *Server) handleCloudPrint(w http.ResponseWriter, r *http.Request, sess *
 	})
 	if err != nil {
 		s.log.Printf("cloudprint %s: failed: %v", sn, err)
-		// Cloudflare replaces 502/504 bodies with its own page, so plugin
-		// failures use 422 to keep this JSON reaching the caller.
-		status := http.StatusUnprocessableEntity
-		body := obj("error", err.Error(), "message", err.Error())
-		var pe *cloudprint.PrintError
-		switch {
-		case errors.Is(err, cloudprint.ErrNoHelper):
-			status = http.StatusNotImplemented
-		case errors.As(err, &pe):
-			body = obj("error", pe.Message, "message", pe.Message, "stage", pe.Stage, "rc", pe.RC, "code", pe.Code)
-			switch pe.Code {
-			case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-				status = pe.Code
-			}
-		}
-		writeJSON(w, status, body)
-		return
+		return nil, err
 	}
+	return res, nil
+}
 
-	writeJSON(w, http.StatusOK, obj(
-		"ok", true,
-		"serial", res.Serial,
-		"taskId", res.TaskID,
-		"jobId", res.JobID,
-		"projectId", res.ProjectID,
-		"profileId", res.ProfileID,
-		"pluginVersion", res.PluginVersion,
-		"result", res.Result,
-	))
+// cloudPrintFailure maps a cloud print error to an HTTP status and JSON body.
+// Cloudflare replaces 502/504 bodies with its own page, so plugin failures use
+// 422 to keep this JSON reaching the caller.
+func cloudPrintFailure(err error) (int, map[string]any) {
+	status := http.StatusUnprocessableEntity
+	body := obj("error", err.Error(), "message", err.Error())
+	var pe *cloudprint.PrintError
+	switch {
+	case errors.Is(err, cloudprint.ErrNoHelper):
+		status = http.StatusNotImplemented
+	case errors.As(err, &pe):
+		body = obj("error", pe.Message, "message", pe.Message, "stage", pe.Stage, "rc", pe.RC, "code", pe.Code)
+		switch pe.Code {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+			status = pe.Code
+		}
+	}
+	return status, body
 }
 
 func boolOrDefault(v *bool, def bool) bool {
