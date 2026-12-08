@@ -345,7 +345,7 @@ func TestMCPToolsRunAsTheKeyOwner(t *testing.T) {
 	for _, tl := range tools.Tools {
 		names[tl.Name] = true
 	}
-	for _, want := range []string{"whoami", "list_printers", "printer_status", "list_commands", "send_command", "send_gcode", "print_history", "cloud_request"} {
+	for _, want := range []string{"whoami", "list_printers", "printer_status", "list_commands", "send_command", "send_gcode", "print_history", "cloud_request", "print_file", "control_print", "set_temperature", "set_fan", "set_light", "set_print_speed", "clear_print_error"} {
 		if !names[want] {
 			t.Fatalf("tool %s missing from %v", want, names)
 		}

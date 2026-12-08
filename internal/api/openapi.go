@@ -119,7 +119,7 @@ func buildOpenAPI(region cloud.Region, publicURL string, hosted bool) map[string
 		paths["/v1/keys/{id}"] = obj("delete", obj("tags", []any{"account"}, "security", loginSec, "summary", "Revoke an API key",
 			"parameters", []any{obj("name", "id", "in", "path", "required", true, "schema", obj("type", "string"))}, "responses", obj("204", obj("description", "revoked"))))
 		paths["/mcp"] = obj("post", obj("tags", []any{"mcp"}, "security", []any{obj("apiKey", []any{})}, "summary", "Model Context Protocol endpoint (streamable HTTP)",
-			"description", "Connect an MCP client here with an API key as the bearer token. Tools: whoami, list_printers, printer_status, list_commands, send_command, send_gcode, print_history, cloud_request.",
+			"description", "Connect an MCP client here with an API key as the bearer token. Tools: whoami, list_printers, printer_status, print_file, control_print, set_temperature, set_fan, set_light, set_print_speed, clear_print_error, list_commands, send_command, send_gcode, camera_snapshot, print_history, cloud_request.",
 			"requestBody", obj("content", obj("application/json", obj("schema", obj("type", "object", "description", "JSON-RPC 2.0 message")))),
 			"responses", obj("200", obj("description", "JSON-RPC response (application/json or text/event-stream)"))))
 	}

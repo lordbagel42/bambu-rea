@@ -173,8 +173,11 @@ as the bearer token and every tool acts as that key's account:
 | Tool | Does |
 |---|---|
 | `whoami` | account profile |
-| `list_printers` | bound printers (serial, name, model, online, status) |
-| `printer_status {serial, refresh?}` | merged live `print.*` state |
+| `list_printers` | bound printers (serial, name, model, online, status, nozzle); LAN access codes are left out |
+| `printer_status {serial, refresh?, raw?}` | decoded state: job progress, temperatures, fan %, HMS alerts with Bambu's descriptions, loaded filament; `raw` returns the merged `print.*` report |
+| `print_file {serial, file_url \| file_base64, plate?, use_ams?, ams_mapping?, ...}` | starts a sliced `.gcode.3mf` through Studio's cloud print path; refuses busy printers and nozzle-size mismatches (destructive) |
+| `control_print {serial, action}` | pause, resume or stop (destructive) |
+| `set_temperature`, `set_fan`, `set_light`, `set_print_speed`, `clear_print_error` | everyday controls without the wire vocabulary (destructive) |
 | `list_commands {module?}` | the command catalog with parameters |
 | `send_command {serial, name, params}` | any catalogued command, waits for the ack (destructive) |
 | `send_gcode {serial, gcode}` | raw G-code (destructive) |

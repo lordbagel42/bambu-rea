@@ -33,7 +33,10 @@ func (s *Server) mcpHandler() http.Handler {
 		})
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "bambu-api", Title: "Bambu Lab printers", Version: cloud.AppVersionName, WebsiteURL: s.cfg.PublicURL}, &mcp.ServerOptions{
-		Instructions: "Tools act as the Bambu Lab account that owns the API key. Use list_printers to find serial numbers, printer_status for live state, and send_command / send_gcode only when the user explicitly asks to change something on a printer.",
+		Instructions: "Tools act as the Bambu Lab account that owns the API key. Start with list_printers for serials, then printer_status for a decoded summary (state, progress, temperatures, fans, HMS alerts with descriptions, loaded filament). " +
+			"To print: print_file takes a sliced .gcode.3mf (file_url or file_base64, for example from the orca-slicer app's slice + get3mf tools) and starts it like Bambu Studio's Print button; it refuses busy printers and nozzle-size mismatches. " +
+			"Everyday controls are control_print (pause/resume/stop), set_temperature, set_fan, set_light, set_print_speed and clear_print_error. send_command, send_gcode and cloud_request are escape hatches for anything else. " +
+			"Every tool that changes a printer acts on real hardware: only call one when the user asked for that change.",
 	})
 	s.addMCPTools(server)
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -42,7 +45,8 @@ func (s *Server) mcpHandler() http.Handler {
 			if p, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
 				tool = "unknown"
 				switch p.Name {
-				case "whoami", "list_printers", "printer_status", "list_commands", "send_command", "send_gcode", "camera_snapshot", "print_history", "cloud_request":
+				case "whoami", "list_printers", "printer_status", "list_commands", "send_command", "send_gcode", "camera_snapshot", "print_history", "cloud_request",
+					"print_file", "control_print", "set_temperature", "set_fan", "set_light", "set_print_speed", "clear_print_error":
 					tool = p.Name
 				}
 			}
@@ -58,7 +62,12 @@ func (s *Server) mcpHandler() http.Handler {
 		}
 	})
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true})
-	return auth.RequireBearerToken(s.verifyMCPKey, nil)(h)
+	// print_file accepts a base64 file of up to 64 MiB; bound the request body.
+	limited := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 96<<20)
+		h.ServeHTTP(w, r)
+	})
+	return auth.RequireBearerToken(s.verifyMCPKey, nil)(limited)
 }
 
 // verifyMCPKey resolves an API key for the MCP transport.
@@ -114,6 +123,7 @@ func boolPtr(b bool) *bool { return &b }
 type statusArgs struct {
 	Serial  string `json:"serial" jsonschema:"printer serial number, from list_printers"`
 	Refresh bool   `json:"refresh,omitempty" jsonschema:"ask the printer for a full report before answering"`
+	Raw     bool   `json:"raw,omitempty" jsonschema:"return the full undecoded MQTT report instead of the summary"`
 }
 
 type commandsArgs struct {
@@ -160,17 +170,21 @@ func (s *Server) addMCPTools(server *mcp.Server) {
 			return nil, me, err
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "list_printers", Description: "Printers bound to the account: serial (dev_id), name, model, online flag and print status.", Annotations: readOnly},
+	mcp.AddTool(server, &mcp.Tool{Name: "list_printers", Description: "Printers bound to the account: serial, name, model, online flag, last print status and nozzle size.", Annotations: readOnly},
 		func(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			sess, err := s.mcpSession(ctx, req)
 			if err != nil {
 				return nil, nil, err
 			}
 			list, err := sess.cloud.GetIotServiceApiUserBind(ctx, nil)
-			return nil, list, err
+			if err != nil {
+				return nil, nil, err
+			}
+			// Omits LAN access codes, which unlock local control of each printer.
+			return nil, summarizeBindList(list), nil
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "printer_status", Description: "Live state of a printer from its MQTT report stream: gcode_state, progress (mc_percent, mc_remaining_time, layer_num/total_layer_num), temperatures, fans, speed, lights, AMS, HMS errors, current job.", Annotations: readOnly},
+	mcp.AddTool(server, &mcp.Tool{Name: "printer_status", Description: "Live printer state, decoded: state (IDLE, PREPARE, RUNNING, PAUSE, FINISH, FAILED) and stage, job progress, remaining minutes and layer, temperatures, fan percents, speed mode, lights, nozzle, HMS alerts with descriptions and wiki links, print error, and loaded AMS/external filament with tray_index values for print_file. raw=true returns the full MQTT report.", Annotations: readOnly},
 		func(ctx context.Context, req *mcp.CallToolRequest, in statusArgs) (*mcp.CallToolResult, any, error) {
 			c, err := s.mcpPrinter(ctx, req, in.Serial)
 			if err != nil {
@@ -180,7 +194,10 @@ func (s *Server) addMCPTools(server *mcp.Server) {
 			if err != nil {
 				return nil, nil, err
 			}
-			return nil, map[string]any{"serial": st.Serial, "updatedAt": st.UpdatedAt, "print": st.Print}, nil
+			if in.Raw {
+				return nil, map[string]any{"serial": st.Serial, "updatedAt": st.UpdatedAt, "print": st.Print}, nil
+			}
+			return nil, s.summarizePrinter(st), nil
 		})
 
 	mcp.AddTool(server, &mcp.Tool{Name: "list_commands", Description: "Catalog of printer commands (module, command, parameters) the Handy app can send; names are what send_command expects.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
@@ -217,7 +234,7 @@ func (s *Server) addMCPTools(server *mcp.Server) {
 			return nil, map[string]any{"commands": out}, nil
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "send_command", Description: "Send a catalogued command to a printer and wait for its reply. Changes printer state (pause, resume, stop, temperatures, fans, lights, speed, AMS, start a print) — only use when the user explicitly asks.", Annotations: mutating},
+	mcp.AddTool(server, &mcp.Tool{Name: "send_command", Description: "Send any catalogued command (list_commands) to a printer and wait for its reply, for things the dedicated tools don't cover (AMS, calibration, camera, options). Changes printer state: only use when the user explicitly asks.", Annotations: mutating},
 		func(ctx context.Context, req *mcp.CallToolRequest, in commandArgs) (*mcp.CallToolResult, any, error) {
 			spec, ok := mqtt.SpecByName(in.Name)
 			if !ok {
@@ -283,6 +300,8 @@ func (s *Server) addMCPTools(server *mcp.Server) {
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{MIMEType: "image/jpeg", Data: jpeg}}}, nil, nil
 		})
+
+	s.addMCPPrinterTools(server, mutating)
 
 	mcp.AddTool(server, &mcp.Tool{Name: "print_history", Description: "Recent print jobs of the account (user-service/my/tasks): model, printer, status, timings, cost.", Annotations: readOnly},
 		func(ctx context.Context, req *mcp.CallToolRequest, in historyArgs) (*mcp.CallToolResult, any, error) {
