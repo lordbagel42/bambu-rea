@@ -32,6 +32,8 @@ import (
 	"github.com/lordbagel42/bambu-rea/pkg/bambu/cloudprint"
 )
 
+const systemCABundle = "/etc/ssl/certs/ca-certificates.crt"
+
 var stdoutMu sync.Mutex
 
 func emitJSON(ev cloudprint.Event) {
@@ -126,6 +128,15 @@ func main() {
 	if err := json.Unmarshal(raw, &in); err != nil {
 		fmt.Fprintf(os.Stderr, "bambu-print: decode request: %v\n", err)
 		os.Exit(2)
+	}
+
+	// The plugin's statically linked OpenSSL looks for CA roots in its own
+	// build prefix, not Debian's, so every HTTPS call fails certificate
+	// verification unless SSL_CERT_FILE points at the system bundle.
+	if os.Getenv("SSL_CERT_FILE") == "" {
+		if _, err := os.Stat(systemCABundle); err == nil {
+			_ = os.Setenv("SSL_CERT_FILE", systemCABundle)
+		}
 	}
 
 	tmpDir, err := os.MkdirTemp("", "bambu-print-*")

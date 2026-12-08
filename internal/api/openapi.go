@@ -167,7 +167,9 @@ func buildOpenAPI(region cloud.Region, publicURL string, hosted bool) map[string
 			"options", obj("type", "string", "description", "Optional JSON object with title, fileName, plateIndex, bedType, useAms, amsMapping, bedLeveling, flowCali, vibrationCali, layerInspect, timelapse")))))),
 		"responses", obj("200", obj("description", "Cloud print queued", "content", obj("application/json", obj("schema", obj("type", "object")))),
 			"400", obj("description", "Invalid multipart upload or options"), "401", obj("description", "Missing or rejected credential"),
-			"501", obj("description", "bambu-print helper not installed"), "502", obj("description", "Cloud print plugin/upstream failure"))))
+			"404", obj("description", "Printer is not bound to the account"),
+			"422", obj("description", "The plugin, cloud or printer rejected the job; JSON error/message with stage, rc and code"),
+			"501", obj("description", "bambu-print helper not installed"))))
 
 	paths["/v1/devices/{sn}/security"] = obj(
 		"get", obj("tags", []any{"security"}, "security", bearerSec, "summary", "Secure-channel status for the printer (cert id, printer cert, field encryption)",

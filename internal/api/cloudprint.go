@@ -195,15 +195,23 @@ func (s *Server) handleCloudPrint(w http.ResponseWriter, r *http.Request, sess *
 		Log:     logFn,
 	})
 	if err != nil {
-		if errors.Is(err, cloudprint.ErrNoHelper) {
-			writeErr(w, http.StatusNotImplemented, err.Error())
-			return
+		s.log.Printf("cloudprint %s: failed: %v", sn, err)
+		// Cloudflare replaces 502/504 bodies with its own page, so plugin
+		// failures use 422 to keep this JSON reaching the caller.
+		status := http.StatusUnprocessableEntity
+		body := obj("error", err.Error(), "message", err.Error())
+		var pe *cloudprint.PrintError
+		switch {
+		case errors.Is(err, cloudprint.ErrNoHelper):
+			status = http.StatusNotImplemented
+		case errors.As(err, &pe):
+			body = obj("error", pe.Message, "message", pe.Message, "stage", pe.Stage, "rc", pe.RC, "code", pe.Code)
+			switch pe.Code {
+			case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+				status = pe.Code
+			}
 		}
-		if strings.Contains(err.Error(), "http 401") {
-			writeErr(w, http.StatusUnauthorized, err.Error())
-			return
-		}
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeJSON(w, status, body)
 		return
 	}
 

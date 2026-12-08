@@ -18,6 +18,20 @@ import (
 // ErrNoHelper is returned when the bambu-print executable is not installed.
 var ErrNoHelper = errors.New("bambu-print helper is not installed")
 
+// PrintError is the failure the helper reported in its final result: the
+// plugin's return code, the stage it reached, and its message. Code is an
+// HTTP-like status when the helper knows one (401, 403, 404).
+type PrintError struct {
+	RC      int
+	Code    int
+	Stage   string
+	Message string
+}
+
+func (e *PrintError) Error() string {
+	return fmt.Sprintf("cloud print failed at %s (rc=%d code=%d): %s", e.Stage, e.RC, e.Code, e.Message)
+}
+
 // Options configure one bambu-print child process invocation.
 type Options struct {
 	// Helper is the bambu-print executable; empty looks it up on PATH.
@@ -270,7 +284,7 @@ func Run(ctx context.Context, req Request, o Options) (*Result, error) {
 	}
 
 	if finalEvent != nil && finalEvent.Error != "" {
-		return nil, fmt.Errorf("cloud print failed (rc=%d code=%d): %s", finalEvent.RC, finalEvent.Code, finalEvent.Error)
+		return nil, &PrintError{RC: finalEvent.RC, Code: finalEvent.Code, Stage: finalEvent.StageName, Message: finalEvent.Error}
 	}
 	if scanErr != nil && !errors.Is(scanErr, io.EOF) {
 		return nil, fmt.Errorf("read bambu-print output: %w", scanErr)
@@ -301,7 +315,7 @@ func lastErrorLine(s string) string {
 // secrets (data key, API keys, DB paths) never reach the closed plugin.
 func helperEnv(lib string) []string {
 	env := []string{}
-	for _, k := range []string{"PATH", "HOME", "TMPDIR", "LD_LIBRARY_PATH", "BAMBU_NETWORKING_LIB"} {
+	for _, k := range []string{"PATH", "HOME", "TMPDIR", "LD_LIBRARY_PATH", "BAMBU_NETWORKING_LIB", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}

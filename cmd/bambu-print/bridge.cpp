@@ -337,6 +337,20 @@ int bp_run_cloud_print(const bp_request_t* req, bp_result_t* out) {
             copy_cstr(out->error, sizeof(out->error), msg);
             return -1;
         }
+        // The plugin keys the printer's encryption state off this bind list, so
+        // without it start_print can only fail later with -3140.
+        if (rc_pi != 0) {
+            out->rc = rc_pi;
+            copy_cstr(out->error, sizeof(out->error),
+                      "could not list the account's printers (rc=" + std::to_string(rc_pi) +
+                      " http=" + std::to_string(http_code) + "); check the helper can reach api.bambulab.com over TLS");
+            return -1;
+        }
+        if (http_body.find("\"dev_id\":\"" + dev_id + "\"") == std::string::npos) {
+            out->code = 404;
+            copy_cstr(out->error, sizeof(out->error), "printer " + dev_id + " is not bound to this Bambu account");
+            return -1;
+        }
     }
     if (select_machine) {
         select_machine(agent, dev_id);
@@ -428,16 +442,19 @@ int bp_run_cloud_print(const bp_request_t* req, bp_result_t* out) {
         return true;
     };
 
+    // -3140 is a pre-flight check (nothing is uploaded or created yet): the
+    // plugin has not finished reading the printer's encryption state. Studio
+    // asks the user to retry; poll for it instead.
     int rc = start_print(agent, params, on_update, on_cancel, on_wait);
-    if (rc == BAMBU_NETWORK_ERR_PRINT_SP_ENC_FLAG_NOT_READY) {
-        std::fprintf(stderr, "bambu-print: got -3140 ENC_FLAG_NOT_READY, refreshing device cert and retrying once\n");
+    for (int attempt = 1; rc == BAMBU_NETWORK_ERR_PRINT_SP_ENC_FLAG_NOT_READY && attempt <= 10; attempt++) {
+        std::fprintf(stderr, "bambu-print: printer encryption state not ready (-3140), waiting (%d/10)\n", attempt);
         if (install_dev_cert) install_dev_cert(agent, dev_id, false);
         if (send_message) {
             send_message(agent, dev_id,
                          "{\"pushing\":{\"sequence_id\":\"2\",\"command\":\"pushall\",\"version\":1,\"push_target\":1}}",
                          1, 0);
         }
-        std::this_thread::sleep_for(std::chrono::seconds(4));
+        std::this_thread::sleep_for(std::chrono::seconds(3));
         rc = start_print(agent, params, on_update, on_cancel, on_wait);
     }
 
